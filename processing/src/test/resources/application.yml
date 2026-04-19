@@ -1,0 +1,72 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: payment-processor
+
+  datasource:
+    url: jdbc:h2:mem:processordb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  h2:
+    console:
+      enabled: false
+
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: payment-processor-group
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.payments.processing."
+        spring.json.type.mapping: paymentOutcome:com.payments.processing.model.PaymentOutcomeEntity
+        auto.offset.reset: earliest
+        max.poll.records: 50
+        max.poll.interval.ms: 30000
+        session.timeout.ms: 15000
+        heartbeat.interval.ms: 5000
+
+    listener:
+      concurrency: 6
+      ack-mode: BATCH
+      missing-topics-fatal: false
+
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        acks: all
+        enable.idempotence: true
+        linger.ms: 5
+        retries: 3
+        delivery.timeout.ms: 30000
+        spring.json.type.mapping: paymentOutcome:com.payments.processing.model.PaymentOutcomeEntity
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,info
+  endpoint:
+    health:
+      show-details: always
+  health:
+    binders:
+      enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.paystream.processor: DEBUG
+    org.springframework.kafka: INFO
+

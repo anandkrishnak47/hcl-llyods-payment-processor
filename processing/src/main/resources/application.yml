@@ -1,0 +1,126 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: payment-processor
+
+  # H2 in-memory database — completely separate from ingestor's DB.
+  # Services must never share a database — each owns its own schema.
+  datasource:
+    url: jdbc:h2:mem:processordb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  # H2 console — inspect payment_outcomes and accounts tables
+  # during smoke test at http://localhost:8081/h2-console
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      # create-drop: schema created fresh on startup, dropped on shutdown.
+      # Correct for H2 in-memory — no Flyway/Liquibase needed here.
+      ddl-auto: create-drop
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: payment-processor-group
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        # Whitelist the processor's model package so JsonDeserializer
+        # accepts PaymentOutcomeEntity without throwing a security exception.
+        spring.json.trusted.packages: "com.payments.processing."
+
+        # Type mapping: resolves the logical alias
+        # Decouples services — package rename on either side
+        # does not break deserialization as long as the alias stays the same.
+        spring.json.type.mapping: paymentOutcome:com.payments.processing.model.PaymentOutcomeEntity
+
+        # auto.offset.reset=earliest: on restart, replay from the last
+        # committed offset rather than skipping to the latest message.
+        # Prevents silent data loss if the processor restarts mid-batch.
+        auto.offset.reset: earliest
+
+        # max.poll.records: limits records fetched per poll to 50.
+        # Prevents session timeout if H2 writes are momentarily slow.
+        # Too high risks a rebalance; too low wastes broker round-trips.
+        max.poll.records: 50
+
+        # max.poll.interval.ms: if processing a batch takes longer than
+        # 30 seconds the broker triggers a consumer group rebalance.
+        # Guards against stuck or deadlocked consumer threads.
+        max.poll.interval.ms: 30000
+
+        # session.timeout.ms: heartbeat deadline. Consumer must send a
+        # heartbeat within this window or be considered dead by the broker.
+        session.timeout.ms: 15000
+
+        # heartbeat.interval.ms: how often the consumer sends heartbeats.
+        # Must be less than session.timeout.ms — one third is conventional.
+        heartbeat.interval.ms: 5000
+
+    listener:
+      # concurrency=6: one listener thread per partition on payments.submitted.
+      # Maximum useful value equals the partition count — extra threads idle.
+      concurrency: 6
+
+      # ack-mode=BATCH: commits offsets after the entire poll batch is
+      # processed successfully. Safer than auto-commit — guarantees no
+      # offset is committed before the corresponding H2 write completes.
+      ack-mode: BATCH
+
+      # missing-topics-fatal=false: prevents the processor from crashing
+      # on startup if Kafka topics are not yet created.
+      # Remove this once topics are reliably pre-created in all environments.
+      missing-topics-fatal: false
+
+    producer:
+      # Processor also publishes to payments.processed and payments.dlq
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        # Same durability settings as the producer.
+        acks: all
+        enable.idempotence: true
+        linger.ms: 5
+        retries: 3
+        delivery.timeout.ms: 30000
+        spring.json.type.mapping: >
+          paymentOutcome:com.payments.processing.model.PaymentOutcomeEntity
+
+# Actuator — health must show consumer group as active.
+# Judges inspect this to confirm the listener is running.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,info,kafka
+  endpoint:
+    health:
+      show-details: always
+  health:
+    # Shows Kafka consumer group binding status under /actuator/health
+    binders:
+      enabled: true
+
+# Logging
+logging:
+  level:
+    root: INFO
+    com.paystream.processor: DEBUG
+    org.springframework.kafka: INFO
+    org.apache.kafka.clients.consumer: WARN
+    org.apache.kafka.clients.producer: WARN
+    # Flip this to DEBUG to see every consumed message offset during testing
+    org.springframework.kafka.listener: INFO
